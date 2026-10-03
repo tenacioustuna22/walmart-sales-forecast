@@ -1,0 +1,2 @@
+"0","R_Squared <- map(formulas, fit_model, data = train)"
+"0","adj_r2 <- map_dbl(R_Squared, R2_funct)"

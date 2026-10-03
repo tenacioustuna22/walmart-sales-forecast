@@ -1,0 +1,116 @@
+---
+title: "Walmart Sales"
+format: html
+editor: visual
+---
+
+```{r}
+library(tidyverse)
+
+Walmart <- read_csv("data/raw/Walmart_Sales.csv")
+
+Walmart <- mutate(Walmart, 
+                  Store = factor(Store),
+                  DMY = as.numeric(dmy(Date)),
+                  Month = factor(month(dmy(Date))),
+                  Date = NULL)
+Walmart <- Walmart |> arrange(DMY)
+Walmart <- Walmart |> relocate(Weekly_Sales, DMY, Month, Store)
+```
+
+Seed, train, and test data.
+
+```{r}
+n = nrow(Walmart)
+
+cutoff <- n * 0.8
+
+train <- Walmart |> slice(1:cutoff)
+
+test <- Walmart |> slice((cutoff+1):n)
+```
+
+Formulas
+
+```{r}
+formulas <- c("Weekly_Sales ~ Store",
+              "Weekly_Sales ~ Store + Month",
+              "Weekly_Sales ~ Store + Month + DMY",
+              "Weekly_Sales ~ Store + Month + DMY + Store * DMY",
+              "Weekly_Sales ~ Store + Month + Store * DMY",
+              "Weekly_Sales ~ Store + Month + Fuel_Price + Store * DMY",
+              "Weekly_Sales ~ Store + Month + CPI + Store * DMY"
+)
+
+```
+
+Fit Model Function
+
+```{r}
+fit_model <- function(formula, data) {
+  lm(as.formula(formula), data)
+}
+```
+
+R squared function
+
+```{r}
+R2_funct <- function(model) {
+  summary(model)$adj.r.squared
+}
+```
+
+RMSE function
+
+```{r}
+RMSE <- function(model, data) {
+  prediction <- predict(model, data)
+  sqrt(mean((data$Weekly_Sales - prediction)^2, na.rm = TRUE))
+}
+```
+
+Get the R Squared for each formula, using the entire training data set.
+
+```{r}
+R_Squared <- map(formulas, fit_model, data = train)
+adj_r2 <- map_dbl(R_Squared, R2_funct)
+```
+
+Find the RMSE of each formula.
+
+```{r}
+combine <- function(formula) {
+  fitted <- fit_model(formula, train)
+  RMSE(fitted, train)
+}
+```
+
+Use the combine function to get each formula's RMSE
+
+```{r}
+rmse <- map_dbl(formulas, combine)
+```
+
+Create table for each formula
+
+```{r}
+table <- tibble(
+  Model = paste0("Model ", seq_along(formulas)),
+  adj_r2 = round(adj_r2, digits = 3),
+  RMSE = round(rmse, digits = 0),
+  Formula = as.character(formulas),
+)
+```
+
+Find the lowest RMSE
+
+```{r}
+best <- slice_min(table, RMSE)
+```
+
+Test on test data
+
+```{r}
+final_fitted <- fit_model(best$Formula, train)
+final_RMSE <- RMSE(final_fitted, test)
+```

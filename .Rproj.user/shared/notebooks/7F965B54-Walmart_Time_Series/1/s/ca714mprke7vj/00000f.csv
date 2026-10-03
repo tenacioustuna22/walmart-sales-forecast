@@ -1,0 +1,4 @@
+"0","RMSE <- function(model, data) {"
+"0","  prediction <- predict(model, data)"
+"0","  sqrt(mean((data$Weekly_Sales - prediction)^2, na.rm = TRUE))"
+"0","}"

@@ -1,0 +1,4 @@
+"0","combine <- function(formula) {"
+"0","  fitted <- fit_model(formula, train)"
+"0","  RMSE(fitted, train)"
+"0","}"

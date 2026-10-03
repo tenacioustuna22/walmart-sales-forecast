@@ -1,0 +1,3 @@
+"0","R2_funct <- function(model) {"
+"0","  summary(model)$adj.r.squared"
+"0","}"

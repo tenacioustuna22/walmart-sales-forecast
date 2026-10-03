@@ -1,0 +1,132 @@
+---
+title: "Walmart Sales"
+format: html
+editor: visual
+---
+
+## Setup
+
+```{r}
+library(tidyverse)
+
+Walmart <- read_csv("data/raw/Walmart_Sales.csv")
+Walmart <- mutate(Walmart, Store = factor(Store))
+```
+
+## Seed, train, and test data
+
+Takes 80% of the rows for training.
+
+```{r}
+set.seed(123)
+
+n <- nrow(Walmart)
+
+train_index <- sample(1:n, n * 0.8)
+
+train <- Walmart |> slice(train_index)
+test <- Walmart |> slice(-train_index)
+```
+
+## Cross Validation
+
+Assign each training row to one of `k` folds.
+
+```{r}
+set.seed(456)
+k <- 5
+
+train <- mutate(train, fold = sample(rep_len(1:k, nrow(train))))
+```
+
+## Formulas
+
+```{r}
+formulas <- c("Weekly_Sales ~ Store",
+              "Weekly_Sales ~ Store + Holiday_Flag",
+              "Weekly_Sales ~ Store + CPI",
+              "Weekly_Sales ~ Store + Temperature")
+```
+
+## Fit Model Function
+
+```{r}
+fit_model <- function(formula, data) {
+  lm(as.formula(formula), data)
+}
+```
+
+## Adjusted R-Squared Function
+
+```{r}
+R2_funct <- function(model) {
+  summary(model)$adj.r.squared
+}
+```
+
+## RMSE Function
+
+```{r}
+RMSE <- function(model, data) {
+  prediction <- predict(model, data)
+  sqrt(mean((data$Weekly_Sales - prediction)^2, na.rm = TRUE))
+}
+```
+
+## Cross-Validating the RMSE Values
+
+Runs one fold: trains on the other folds, tests on the held-out fold.
+
+```{r}
+CV_fold <- function(i, formula) {
+  fold_train <- train |> filter(fold != i)
+  fold_test <- train |> filter(fold == i)
+  fitted <- fit_model(formula, fold_train)
+  RMSE(fitted, fold_test)
+}
+```
+
+## Iterate Over Formulas and Over Folds
+
+```{r}
+CV_RMSE <- map_dbl(formulas, \(f) mean(map_dbl(1:k, CV_fold, formula = f)))
+```
+
+## Get the Adjusted R-Squared for Each Formula
+
+Fit each formula on the entire training set, then extract adjusted R².
+
+```{r}
+models <- map(formulas, fit_model, data = train)
+adj_r2 <- map_dbl(models, R2_funct)
+```
+
+## Create Results Table
+
+```{r}
+table <- tibble(
+  Model = paste0("Model ", seq_along(formulas)),
+  RMSE = CV_RMSE,
+  adj_r2 = adj_r2,
+  Formula = as.character(formulas)
+)
+
+table
+```
+
+## Find the Lowest RMSE
+
+```{r}
+best <- slice_min(table, RMSE)
+```
+
+## Test on Test Data
+
+Refit the best formula on all of `train`, then evaluate once on the sealed `test` set.
+
+```{r}
+final_fitted <- fit_model(best$Formula, train)
+final_RMSE <- RMSE(final_fitted, test)
+
+final_RMSE
+```

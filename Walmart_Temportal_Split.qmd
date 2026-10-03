@@ -1,0 +1,157 @@
+---
+title: "Walmart Sales"
+format: html
+editor: visual
+editor_options: 
+  chunk_output_type: console
+---
+
+This iterations goal is to fix the following problems with the previous model:
+
+1\) Cutting on dates rather than rows, data within the same week is not split into the test and the training set.
+
+2\) Three Way Temporal Split: This splits the data into three categories, first the training set, which will be the majority, 70-80%, then the verifying data, like 15%, and the testing data, the remaining observations. Will take the earliest 70% to train on, then 70-85% will be verifying, and the last 15% will be the test, all sorted by date, since we are using time as a factor.
+
+Note: Three way temporal spit is simpler than the Rolling Origin CV, which I will learn how to do later.
+
+```{r}
+library(tidyverse)
+
+Walmart <- read_csv("data/raw/Walmart_Sales.csv")
+
+Walmart <- mutate(Walmart, 
+                  Store = factor(Store),
+                  DMY = as.numeric(dmy(Date)),
+                  Month = factor(month(dmy(Date))),
+                  Date = NULL)
+Walmart <- Walmart |> arrange(DMY)
+Walmart <- Walmart |> relocate(Weekly_Sales, DMY, Month, Store)
+```
+
+Seed, train, and test data.
+
+```{r}
+dates <- sort(unique(Walmart$DMY)) #sorts into each unique week
+w <- length(dates)
+
+train_cut <- dates[floor( w * 0.7)]  # where the data should be cut into training and validation
+val_cut <- dates[floor(w * 0.85)]
+
+train <- filter(Walmart, DMY <= train_cut)   # filtering the data into the three groups
+val <- filter(Walmart, train_cut < DMY, DMY <= val_cut)
+test <- filter(Walmart, DMY > val_cut)
+no_test <- filter(Walmart, DMY <= val_cut)
+```
+
+Formulas
+
+```{r}
+formulas <- c("Weekly_Sales ~ Store",
+              "Weekly_Sales ~ Store + Month",
+              "Weekly_Sales ~ Store + Month + DMY",
+              "Weekly_Sales ~ Store + Month + DMY + Store * DMY",
+              "Weekly_Sales ~ Store + Month + Store * DMY",
+              "Weekly_Sales ~ Store + Month + Fuel_Price + Store * DMY",
+              "Weekly_Sales ~ Store + Month + CPI + Store * DMY"
+)
+
+```
+
+Fit Model Function
+
+```{r}
+fit_model <- function(formula, data) {
+  lm(as.formula(formula), data)
+}
+```
+
+R squared function
+
+```{r}
+R2_funct <- function(model) {
+  summary(model)$adj.r.squared
+}
+```
+
+RMSE function
+
+```{r}
+RMSE <- function(model, data) {
+  prediction <- predict(model, data)
+  sqrt(mean((data$Weekly_Sales - prediction)^2, na.rm = TRUE))
+}
+```
+
+Get the R Squared for each formula, using the entire training data set.
+
+```{r}
+R_Squared <- map(formulas, fit_model, data = train)
+adj_r2 <- map_dbl(R_Squared, R2_funct)
+```
+
+Find the RMSE of each formula.
+
+```{r}
+combine <- function(formula, data_training, data_testing) {
+  fitted <- fit_model(formula, data_training)
+  RMSE(fitted, data_testing)
+}
+```
+
+Use the combine function to get each formula's RMSE
+
+```{r}
+rmse_train <- map_dbl(formulas, combine, train, train)
+rmse_val <- map_dbl(formulas, combine, train, val)
+
+```
+
+Depict the higher variance in December months.
+
+```{r}
+m2 <- fit_model(formulas[2], train)
+
+t2 <- tibble(
+  resid = round(residuals(m2), digits = 0),
+  date = train$DMY,
+  month = train$Month
+)
+
+ggplot(t2, aes(x = date, y = resid, color = month)) + 
+  geom_point()+
+  geom_hline(yintercept = 0)
+
+```
+
+Create table for each formula
+
+```{r}
+table <- tibble(
+  Model = paste0("Model ", seq_along(formulas)),
+  adj_r2 = round(adj_r2, digits = 3),
+  Train_RMSE = round(rmse_train, digits = 0),
+  Val_RMSE = round(rmse_val, digits = 0),
+  Difference = rmse_val - rmse_train,
+  Formula = as.character(formulas),
+)
+```
+
+Find the lowest RMSE
+
+```{r}
+best <- slice_min(table, Val_RMSE)
+```
+
+Test on test data
+
+```{r}
+final_rmse <- combine(best$Formula, no_test, test)
+```
+
+Aggregate the best model's statistics
+
+```{r}
+best_final <- mutate(best, Test_RMSE = round(final_rmse, digits = 0))
+
+best_final <- best_final |> relocate(Formula, adj_r2, Test_RMSE, Val_RMSE, Train_RMSE, Difference)
+```

@@ -1,0 +1,36 @@
+---
+title: "Plotting_Sales"
+format: html
+editor: visual
+---
+
+## 
+
+```{r}
+library(tidyverse)
+
+Walmart <- read_csv("data/raw/Walmart_Sales.csv")
+
+Walmart <- mutate(Walmart, 
+                  Store = factor(Store),
+                  DMY = as.numeric(dmy(Date)),
+                  Month = month(dmy(Date)),
+                  Date = NULL)
+Walmart <- Walmart |> arrange(DMY)
+Walmart <- Walmart |> relocate(Weekly_Sales, DMY, Month, Store)
+```
+
+```{r}
+
+ggplot(Walmart, aes(x = DMY, y = Weekly_Sales)) + 
+  geom_point(mapping = aes(color = Store)) + 
+  geom_smooth() + 
+  scale_y_continuous(labels = scales::comma)
+```
+
+```{r}
+ggplot(Walmart, aes(x = Weekly_Sales, y = Fuel_Price)) + 
+  geom_point() + 
+  geom_smooth(method = "lm")
+scale_x_continuous(labels = scales::comma)
+```

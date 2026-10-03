@@ -1,0 +1,141 @@
+---
+title: "Walmart Sales"
+format: html
+editor: visual
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r}
+library(tidyverse)
+
+Walmart <- read_csv("data/raw/Walmart_Sales.csv")
+
+Walmart <- mutate(Walmart, 
+                  Store = factor(Store),
+                  Day = as.numeric(day(dmy(Date))),
+                  DMY = as.numeric(dmy(Date)),
+                  Month = factor(month(dmy(Date))),
+                  Elastic_Flag = factor(if_else(
+                    (Month == 12) |                       # all December
+                      (Month == 11 & Day >= 15),            # late November
+                    1, 0
+                  )))
+Walmart <- Walmart |> arrange(DMY)
+Walmart <- Walmart |> relocate(Weekly_Sales, DMY, Month, Store)
+```
+
+Seed, train, and test data.
+
+```{r}
+dates <- sort(unique(Walmart$DMY)) #sorts into each unique week
+w <- length(dates)
+w_cv <- floor(w * 0.85)
+
+
+cutoff <- dates[w_cv]
+
+
+test <- filter(Walmart, DMY > cutoff)
+no_test <- filter(Walmart, DMY <= cutoff)
+
+initial = 52
+horizon = 4
+step = 4
+
+origins <- seq(from = initial, to = w_cv - horizon, by = step)
+
+
+```
+
+Formulas
+
+```{r}
+formulas <- c("Weekly_Sales ~ Store",
+              "Weekly_Sales ~ Store + Month",
+              "Weekly_Sales ~ Store + Month + Unemployment",
+              "Weekly_Sales ~ Store + Month * Unemployment",
+              "Weekly_Sales ~ Store + Month + Holiday_Flag * Unemployment",
+              "Weekly_Sales ~ Store + Month + Elastic_Flag * Unemployment"
+)
+
+```
+
+Fit Model Function
+
+```{r}
+fit_model <- function(formula, data) {
+  lm(as.formula(formula), data)
+}
+```
+
+RMSE function
+
+```{r}
+RMSE <- function(model, data) {
+  prediction <- predict(model, data)
+  sqrt(mean((data$Weekly_Sales - prediction)^2, na.rm = TRUE))
+}
+```
+
+Find the RMSE of a formula.
+
+```{r}
+combine <- function(formula, data_training, data_testing) {
+  fitted <- fit_model(formula, data_training)
+  RMSE(fitted, data_testing)
+}
+```
+
+Single Fold
+
+```{r}
+fold <- function(k, formula) {
+  tr <- filter(no_test, DMY <= dates[k])
+  va <- filter(no_test, DMY > dates[k], DMY <= dates[k + horizon])
+  combine(formula, tr, va)
+}
+
+```
+
+Average the folds across origins
+
+```{r}
+cv_folds <- function(formula) {
+  mean(map_dbl(origins, fold, formula))
+}
+```
+
+map each formula to iterate through the folds
+
+```{r}
+cv_rmse <- map_dbl(formulas, cv_folds)
+```
+
+Create table for each formula
+
+```{r}
+table <- tibble(
+  Model = paste0("Model ", seq_along(formulas)), 
+  RMSE = cv_rmse, 
+  Formula = formulas
+)
+```
+
+Find the lowest RMSE
+
+```{r}
+best <- slice_min(table, RMSE)
+```
+
+Test on test data
+
+```{r}
+final_rmse <- combine(best$Formula, no_test, test)
+```
+
+Aggregate the best model's statistics
+
+```{r}
+best <- mutate(best, Test_RMSE = round(final_rmse, digits = 0))
+```

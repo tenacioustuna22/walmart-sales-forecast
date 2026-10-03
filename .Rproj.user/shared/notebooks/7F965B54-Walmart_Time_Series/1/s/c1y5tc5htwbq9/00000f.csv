@@ -1,0 +1,3 @@
+"0","fit_model <- function(formula, data) {"
+"0","  lm(as.formula(formula), data)"
+"0","}"
