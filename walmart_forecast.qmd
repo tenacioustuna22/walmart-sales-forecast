@@ -1,0 +1,361 @@
+---
+title: "Forecasting Weekly Walmart Sales: How Validation Choice Changes the Answer"
+author: "Matthew"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Show code"
+    embed-resources: true
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+---
+
+## Introduction
+
+<!-- SESSION 4: rewrite in plain language. -->
+
+**Question.** How accurately can a simple linear model forecast next month's weekly sales for each of 45 Walmart stores, and how much does the choice of validation method change the error we *think* we have?
+
+**Data.** Kaggle "Walmart Sales" dataset: weekly sales for 45 stores from February 2010 to October 2012, with a holiday flag, temperature, fuel price, CPI (Consumer Price Index), and unemployment rate.
+
+**Approach.** All models are ordinary least squares (`lm()`), compared by RMSE (root mean squared error):
+
+$$
+\text{RMSE} = \sqrt{\frac{1}{n}\sum_{i=1}^{n}\left(y_i - \hat{y}_i\right)^2}
+$$
+
+where $y_i$ is actual weekly sales and $\hat{y}_i$ is the prediction. The project went through three validation designs. Each attempt fixed a flaw in the one before it:
+
+1. **Random 5-fold cross-validation (CV).** Shuffles rows, so future weeks leak into training.
+2. **Three-way temporal split.** Train on the earliest weeks, validate on later weeks, test on the latest.
+3. **Rolling-origin CV.** Repeatedly trains on all weeks up to a cutoff and forecasts the next 4 weeks.
+
+Every attempt is scored on the **same sealed test set**: the final 15% of weeks, which no model sees during selection.
+
+## Setup
+
+Load the data once and build all features used later.
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(scales)
+
+Walmart <- read_csv("data/Walmart_Sales.csv")
+
+Walmart <- Walmart |>
+  mutate(
+    Week         = dmy(Date),
+    DMY          = as.numeric(Week),          # days since 1970-01-01; used as a linear time trend
+    Store        = factor(Store),
+    Month        = factor(month(Week)),
+    Elastic_Flag = factor(if_else(
+      month(Week) == 12 |                         # all of December
+        (month(Week) == 11 & day(Week) >= 15),    # late November
+      1, 0
+    )),
+    Date = NULL
+  ) |>
+  arrange(DMY) |>
+  relocate(Weekly_Sales, Week, DMY, Month, Store)
+
+avg_sales <- mean(Walmart$Weekly_Sales)
+```
+
+The data has `r n_distinct(Walmart$Store)` stores, `r n_distinct(Walmart$Week)` weeks, and `r comma(nrow(Walmart))` store-week rows. Average weekly sales per store are `r dollar(avg_sales, accuracy = 1)`.
+
+### One sealed test set
+
+The split is made on **dates, not rows**, so a single week never lands on both sides of a split.
+
+```{r}
+#| label: split
+dates <- sort(unique(Walmart$DMY))   # one entry per week
+w     <- length(dates)
+
+train_cut <- dates[floor(w * 0.70)]  # end of training window (Attempt 2)
+val_cut   <- dates[floor(w * 0.85)]  # end of everything a model may see during selection
+
+no_test <- filter(Walmart, DMY <= val_cut)  # used for all model selection
+test    <- filter(Walmart, DMY >  val_cut)  # touched once per attempt, at the end
+```
+
+Test period: `r format(min(test$Week), "%b %d, %Y")` to `r format(max(test$Week), "%b %d, %Y")` (`r n_distinct(test$Week)` weeks).
+
+## Exploration
+
+<!-- SESSION 4: add 1-2 sentences of interpretation under each plot. -->
+
+```{r}
+#| label: fig-total-sales
+#| fig-cap: "Total weekly sales across all 45 stores. The Thanksgiving and Christmas spikes dominate the series."
+Walmart |>
+  group_by(Week) |>
+  summarise(Total_Sales = sum(Weekly_Sales)) |>
+  ggplot(aes(x = Week, y = Total_Sales)) +
+  geom_line() +
+  scale_y_continuous(labels = label_dollar(scale = 1e-6, suffix = "M")) +
+  labs(x = NULL, y = "Total weekly sales") +
+  theme_minimal()
+```
+
+```{r}
+#| label: fig-store-spread
+#| fig-cap: "Weekly sales by store, ordered by median. Store identity explains most of the variation, which is why every model includes Store."
+Walmart |>
+  mutate(Store = fct_reorder(Store, Weekly_Sales, .fun = median)) |>
+  ggplot(aes(x = Store, y = Weekly_Sales)) +
+  geom_boxplot(outlier.size = 0.4) +
+  scale_y_continuous(labels = label_dollar(scale = 1e-6, suffix = "M")) +
+  labs(x = "Store (ordered by median sales)", y = "Weekly sales") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(size = 6))
+```
+
+The residual plot below fits `Weekly_Sales ~ Store + Month` on the training window. Store and month alone leave much larger errors in late November and December than in the rest of the year, which motivated `Elastic_Flag` in Attempt 3.
+
+```{r}
+#| label: fig-december-resid
+#| fig-cap: "Residuals from Store + Month. Errors are far more spread out in late November and December."
+resid_fit <- lm(Weekly_Sales ~ Store + Month, data = filter(Walmart, DMY <= train_cut))
+
+tibble(
+  Week     = filter(Walmart, DMY <= train_cut)$Week,
+  Residual = residuals(resid_fit),
+  Period   = if_else(filter(Walmart, DMY <= train_cut)$Elastic_Flag == 1,
+                     "Late Nov / Dec", "Rest of year")
+) |>
+  ggplot(aes(x = Week, y = Residual, color = Period)) +
+  geom_point(alpha = 0.4, size = 0.8) +
+  geom_hline(yintercept = 0) +
+  scale_y_continuous(labels = label_dollar(scale = 1e-3, suffix = "K")) +
+  scale_color_manual(values = c("Late Nov / Dec" = "firebrick", "Rest of year" = "grey50")) +
+  labs(x = NULL, y = "Residual", color = NULL) +
+  theme_minimal() +
+  theme(legend.position = "top")
+```
+
+## Shared functions
+
+Defined once and reused by every attempt.
+
+```{r}
+#| label: functions
+# Fit a linear model from a formula string
+fit_model <- function(formula, data) {
+  lm(as.formula(formula), data)
+}
+
+# RMSE of a fitted model on a data set
+RMSE <- function(model, data) {
+  prediction <- predict(model, data)
+  sqrt(mean((data$Weekly_Sales - prediction)^2, na.rm = TRUE))
+}
+
+# Fit on one data set, score on another
+combine <- function(formula, data_training, data_testing) {
+  fitted <- fit_model(formula, data_training)
+  RMSE(fitted, data_testing)
+}
+
+# Display helper for RMSE tables
+fmt_dollar <- function(x) dollar(x, accuracy = 1)
+```
+
+## Attempt 1: Random 5-fold CV
+
+<!-- SESSION 4: explain why this is the natural first try, and why it leaks. -->
+
+Each row of the selection data is randomly assigned to one of $k = 5$ folds. Each fold is held out once while the model trains on the other four, and the CV RMSE is the mean across folds:
+
+$$
+\text{RMSE}_{\text{CV}} = \frac{1}{k}\sum_{j=1}^{k}\text{RMSE}_j
+$$
+
+Because rows are shuffled, a model validating on a week in 2011 has usually trained on weeks from 2012. That cannot happen in a real forecast.
+
+```{r}
+#| label: attempt-1
+set.seed(456)
+k <- 5
+cv_data <- mutate(no_test, fold = sample(rep_len(1:k, n())))
+
+random_fold <- function(i, formula) {
+  combine(formula,
+          filter(cv_data, fold != i),
+          filter(cv_data, fold == i))
+}
+
+random_cv <- function(formula) {
+  mean(map_dbl(1:k, random_fold, formula = formula))
+}
+
+formulas_1 <- c("Weekly_Sales ~ Store",
+                "Weekly_Sales ~ Store + Holiday_Flag",
+                "Weekly_Sales ~ Store + CPI",
+                "Weekly_Sales ~ Store + Temperature")
+
+results_1 <- tibble(
+  Formula = formulas_1,
+  CV_RMSE = map_dbl(formulas_1, random_cv)
+)
+
+best_1 <- slice_min(results_1, CV_RMSE)
+test_1 <- combine(best_1$Formula, no_test, test)
+
+results_1 |> mutate(CV_RMSE = fmt_dollar(CV_RMSE)) |> knitr::kable()
+```
+
+## Attempt 2: Three-way temporal split
+
+<!-- SESSION 4: explain the fix. Mention the earlier row-sliced version (picked the model on training error) in one sentence. -->
+
+Weeks are split in time order: the first 70% train, the next 15% validate, and the last 15% are the sealed test set. The model is chosen by validation RMSE. This attempt also adds store-specific linear trends (`Store * DMY`), which let each store grow or shrink at its own rate.
+
+```{r}
+#| label: attempt-2
+train <- filter(no_test, DMY <= train_cut)
+val   <- filter(no_test, DMY >  train_cut)
+
+formulas_2 <- c("Weekly_Sales ~ Store",
+                "Weekly_Sales ~ Store + Month",
+                "Weekly_Sales ~ Store + Month + DMY",
+                "Weekly_Sales ~ Store + Month + Store * DMY",
+                "Weekly_Sales ~ Store + Month + Fuel_Price + Store * DMY",
+                "Weekly_Sales ~ Store + Month + CPI + Store * DMY")
+
+results_2 <- tibble(
+  Formula    = formulas_2,
+  Train_RMSE = map_dbl(formulas_2, combine, train, train),
+  Val_RMSE   = map_dbl(formulas_2, combine, train, val)
+) |>
+  mutate(Gap = Val_RMSE - Train_RMSE)
+
+best_2 <- slice_min(results_2, Val_RMSE)
+test_2 <- combine(best_2$Formula, no_test, test)
+
+results_2 |> mutate(across(-Formula, fmt_dollar)) |> knitr::kable()
+```
+
+## Attempt 3: Rolling-origin CV
+
+<!-- SESSION 4: explain why one validation window is noisy and how rolling origin averages over many. -->
+
+The model trains on every week up to an origin $t$, forecasts the next $h = 4$ weeks, then the origin moves forward 4 weeks and repeats. The first origin is week 52, so every model has seen a full year (including one holiday season) before its first forecast.
+
+$$
+\text{RMSE}_{\text{RO}} = \frac{1}{|T|}\sum_{t \in T}\text{RMSE}\big(\text{train on weeks} \le t,\ \text{forecast weeks } t+1,\dots,t+h\big)
+$$
+
+The candidate list includes Attempt 2's winner so the final choice is made under the strongest validation scheme.
+
+```{r}
+#| label: attempt-3
+w_cv    <- floor(w * 0.85)   # last week index available for selection
+initial <- 52
+horizon <- 4
+step    <- 4
+
+origins <- seq(from = initial, to = w_cv - horizon, by = step)
+
+fold <- function(k, formula) {
+  tr <- filter(no_test, DMY <= dates[k])
+  va <- filter(no_test, DMY > dates[k], DMY <= dates[k + horizon])
+  combine(formula, tr, va)
+}
+
+cv_folds <- function(formula) {
+  mean(map_dbl(origins, fold, formula))
+}
+
+formulas_3 <- unique(c(
+  "Weekly_Sales ~ Store",
+  "Weekly_Sales ~ Store + Month",
+  "Weekly_Sales ~ Store + Month + Unemployment",
+  "Weekly_Sales ~ Store + Month * Unemployment",
+  "Weekly_Sales ~ Store + Month + Holiday_Flag * Unemployment",
+  "Weekly_Sales ~ Store + Month + Elastic_Flag * Unemployment",
+  best_2$Formula
+))
+
+results_3 <- tibble(
+  Formula = formulas_3,
+  RO_RMSE = map_dbl(formulas_3, cv_folds)
+)
+
+best_3 <- slice_min(results_3, RO_RMSE)
+test_3 <- combine(best_3$Formula, no_test, test)
+
+results_3 |> mutate(RO_RMSE = fmt_dollar(RO_RMSE)) |> knitr::kable()
+```
+
+Rolling origin used `r length(origins)` forecast windows.
+
+## Comparison
+
+<!-- SESSION 2 replaces/extends this with a same-formula comparison across all three schemes. -->
+
+Each attempt picks a model using its own validation scheme, then that model is refit on all selection data and scored once on the sealed test set. The understatement is how far the validation estimate fell short of the actual test error:
+
+$$
+\text{Understatement} = \frac{\text{RMSE}_{\text{test}} - \text{RMSE}_{\text{validation}}}{\text{RMSE}_{\text{test}}} \times 100\%
+$$
+
+```{r}
+#| label: comparison
+comparison <- tibble(
+  Attempt        = c("1. Random 5-fold CV", "2. Temporal split", "3. Rolling origin"),
+  Selected_Model = c(best_1$Formula, best_2$Formula, best_3$Formula),
+  Validation     = c(best_1$CV_RMSE, best_2$Val_RMSE, best_3$RO_RMSE),
+  Test           = c(test_1, test_2, test_3)
+) |>
+  mutate(Understatement = (Test - Validation) / Test)
+
+comparison |>
+  mutate(across(c(Validation, Test), fmt_dollar),
+         Understatement = percent(Understatement, accuracy = 0.1)) |>
+  knitr::kable(col.names = c("Attempt", "Selected model", "Validation RMSE",
+                             "Test RMSE", "Understatement"))
+```
+
+Caveat: each row compares a whole pipeline (validation scheme *plus* the model it picked), not the validation scheme alone. Session 2 isolates the scheme by scoring one formula under all three.
+
+## Final model
+
+The final model is Attempt 3's pick, refit on all `r n_distinct(no_test$Week)` selection weeks and evaluated on the `r n_distinct(test$Week)` test weeks.
+
+```{r}
+#| label: final
+final_formula <- best_3$Formula
+final_fit     <- fit_model(final_formula, no_test)
+final_rmse    <- RMSE(final_fit, test)
+
+test_pred <- mutate(test, Predicted = predict(final_fit, test))
+```
+
+- Model: `r final_formula`
+- Test RMSE: `r fmt_dollar(final_rmse)` per store-week, or `r percent(final_rmse / mean(test$Weekly_Sales), accuracy = 0.1)` of average weekly sales in the test period.
+
+```{r}
+#| label: fig-final
+#| fig-cap: "Actual vs. forecast total weekly sales (all stores) over the sealed test period."
+test_pred |>
+  group_by(Week) |>
+  summarise(Actual = sum(Weekly_Sales), Forecast = sum(Predicted)) |>
+  pivot_longer(c(Actual, Forecast), names_to = "Series", values_to = "Sales") |>
+  ggplot(aes(x = Week, y = Sales, linetype = Series)) +
+  geom_line() +
+  scale_y_continuous(labels = label_dollar(scale = 1e-6, suffix = "M")) +
+  labs(x = NULL, y = "Total weekly sales", linetype = NULL) +
+  theme_minimal() +
+  theme(legend.position = "top")
+```
+
+## Conclusion
+
+<!-- SESSION 4: 3-5 sentences. Headline: how much random CV understated error; what the final model achieved vs. the seasonal baseline (session 3); one limitation. -->
