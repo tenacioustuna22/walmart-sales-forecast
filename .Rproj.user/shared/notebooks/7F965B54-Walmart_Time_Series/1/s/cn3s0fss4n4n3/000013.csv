@@ -1,2 +1,0 @@
-"0","final_fitted <- fit_model(best$Formula, train)"
-"0","final_RMSE <- RMSE(final_fitted, test)"

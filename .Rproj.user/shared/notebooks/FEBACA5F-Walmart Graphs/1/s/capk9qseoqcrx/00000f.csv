@@ -1,3 +1,0 @@
-"0","ggplot(Walmart, aes(x = Weekly_Sales, y = Fuel_Price)) + "
-"0","  geom_point() + "
-"0","  geom_smooth()"

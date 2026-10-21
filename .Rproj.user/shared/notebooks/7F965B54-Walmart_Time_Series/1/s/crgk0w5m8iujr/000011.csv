@@ -1,6 +1,0 @@
-"0","table <- tibble("
-"0","  Model = paste0(""Model "", seq_along(formulas)),"
-"0","  adj_r2 = round(adj_r2, digits = 3),"
-"0","  RMSE = round(rmse, digits = 0),"
-"0","  Formula = as.character(formulas),"
-"0",")"
