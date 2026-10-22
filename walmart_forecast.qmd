@@ -1,6 +1,6 @@
 ---
-title: "Forecasting Weekly Walmart Sales: How Validation Choice Changes the Answer"
-author: "Matthew"
+title: "Forecasting Weekly Walmart Sales Through Different Validation Choices"
+author: "Matthew Canfield"
 date: today
 format:
   html:
@@ -19,7 +19,7 @@ execute:
 
 <!-- SESSION 4: rewrite in plain language. -->
 
-**Question.** How accurately can a simple linear model forecast next month's weekly sales for each of 45 Walmart stores, and how much does the choice of validation method change the error we *think* we have?
+**Goal.** To forecast next month's weekly sales at each of the 45 Walmart stores using a simple linear model, as well as to measure the choice of validation method's impact on the error we think that we have.
 
 **Data.** Kaggle "Walmart Sales" dataset: weekly sales for 45 stores from February 2010 to October 2012, with a holiday flag, temperature, fuel price, CPI (Consumer Price Index), and unemployment rate.
 
